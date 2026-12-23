@@ -440,6 +440,22 @@ function openMini() {
   }
   if (alive(win)) win.hide();
 }
+/* Dragging the mini player: it follows the mouse until the button is let go (or 15 seconds pass). */
+let miniDrag = null;
+function miniDragStep(what) {
+  if (miniDrag) { clearInterval(miniDrag.timer); }
+  if (what !== 'start' || !alive(mini)) {
+    if (miniDrag && alive(mini)) { const b = mini.getBounds(); settings.miniPos = { x: b.x, y: b.y }; saveSettings(); }
+    miniDrag = null; return;
+  }
+  const c = screen.getCursorScreenPoint(), b = mini.getBounds();
+  const d = miniDrag = { cx: c.x, cy: c.y, x: b.x, y: b.y, until: Date.now() + 15000, timer: null };
+  d.timer = setInterval(() => {
+    if (!alive(mini) || Date.now() > d.until) { miniDragStep('end'); return; }
+    const p = screen.getCursorScreenPoint();
+    mini.setPosition(Math.round(d.x + p.x - d.cx), Math.round(d.y + p.y - d.cy));
+  }, 16);
+}
 function closeMini(showFull) {
   if (alive(mini)) mini.close();
   if (showFull || !settings.tray || !tray) showMain();
@@ -944,6 +960,7 @@ function registerIpc() {
   ipcMain.on('toggle-mini', () => toggleMini());
   ipcMain.on('mini-expand', () => closeMini(true));
   ipcMain.on('mini-close', () => closeMini(false));
+  ipcMain.on('mini-drag', (_e, what) => miniDragStep(what));
 
   ipcMain.handle('get-pc-settings', () => ({
     tray: settings.tray, login: settings.login, notify: settings.notify, keys: settings.keys,

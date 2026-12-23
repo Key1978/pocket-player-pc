@@ -613,6 +613,12 @@ select.sort{max-width:100%}
       <p class="note">The music fades in gently at this time. Pocket Player needs to be open, but it can be in the background.</p>
       <div class="chips"><button class="chip" id="driveBtn">Drive mode</button></div>
       <label class="check" id="autoLyrRow" hidden><input type="checkbox" id="autoLyr"> Find lyrics online automatically for songs that don't have any</label>
+      <label class="check" id="bgVidRow" hidden><input type="checkbox" id="bgVid" checked> Keep a video’s sound playing when I leave the app or lock the screen</label>
+      <div id="beatBox" hidden>
+        <div class="prow"><span class="plabel">Beat light</span><label class="switch"><input type="checkbox" id="beatOn" role="switch"><span id="beatOnTxt">Off</span></label></div>
+        <div class="alarm-row"><select class="sort" id="beatSens" aria-label="When the light flashes"><option value="1.25">Flash on every beat</option><option value="1.45">Flash on strong beats</option><option value="1.8">Flash on big drops only</option></select></div>
+        <p class="note">The light on the back of your phone flashes to the bass of the music, even with the screen off. It reacts to all sound the phone plays, and uses a bit more battery.</p>
+      </div>
     </div>
 
     <!-- Sound / Equalizer -->
@@ -1442,6 +1448,7 @@ function startCrossfade(){
 
 function load(i, autoplay = true){
   const t = byId(order[i]); if (!t) return;
+  if (bgv.on) bgStop(false);
   if (!xfLoading) stopTail();
   const changed = !current || current.id !== t.id;
   pos = i; current = t;
@@ -1457,9 +1464,10 @@ function load(i, autoplay = true){
   if (autoplay) media.play().catch(() => {});
   paintNow(); paintVideoPanel(); render(); setSession(t); setGlow(t); vcOnLoad();
 }
-function stop(){ media.pause(); media.removeAttribute('src'); media.load(); current = null; pos = -1; paintNow(); paintVideoPanel(); vcOnLoad(); }
+function stop(){ bgStop(false); media.pause(); media.removeAttribute('src'); media.load(); current = null; pos = -1; paintNow(); paintVideoPanel(); vcOnLoad(); }
 function playId(id){ buildOrder(id); load(pos); }
 function toggle(){
+  if (bgv.on){ bgv.el.paused ? bgv.el.play().catch(() => {}) : bgv.el.pause(); return; }
   wakeAudio();
   if (!current){ buildOrder(null); if (order.length) load(0); return; }
   media.paused ? media.play().catch(() => {}) : media.pause();
@@ -1470,6 +1478,7 @@ function nextIndex(){
 }
 function next(auto){
   if (!order.length) return;
+  if (bgv.on && !auto) bgStop(false);
   if (pos < order.length - 1) return load(pos + 1);
   if (repeat === 'all'){ if (shuffle) buildOrder(null); return load(0); }
   if (auto){ media.pause(); media.currentTime = 0; return; }
@@ -1477,11 +1486,12 @@ function next(auto){
 }
 function prev(){
   if (!order.length) return;
+  if (bgv.on){ if (bgv.el.currentTime > 3){ bgv.el.currentTime = 0; return; } bgStop(false); }
   if (media.currentTime > 3){ media.currentTime = 0; return; }
   if (pos > 0) return load(pos - 1);
   load(repeat === 'all' ? order.length - 1 : 0);
 }
-function skip(s){ if (!current) return; media.currentTime = clamp(media.currentTime + s, 0, media.duration || 0); flash(`${s > 0 ? '+' : '−'}${Math.abs(s)}s`); }
+function skip(s){ if (!current) return; if (bgv.on){ bgv.el.currentTime = clamp(bgv.el.currentTime + s, 0, bgv.el.duration || 0); return; } media.currentTime = clamp(media.currentTime + s, 0, media.duration || 0); flash(`${s > 0 ? '+' : '−'}${Math.abs(s)}s`); }
 
 function paintNow(){
   const t = current;
@@ -1544,12 +1554,12 @@ function setSession(t){
 try {
   const ms = navigator.mediaSession;
   if (ms){
-    ms.setActionHandler('play', () => { wakeAudio(); media.play(); });
-    ms.setActionHandler('pause', () => media.pause());
+    ms.setActionHandler('play', () => { if (bgv.on){ bgv.el.play().catch(() => {}); return; } wakeAudio(); media.play(); });
+    ms.setActionHandler('pause', () => { if (bgv.on){ bgv.el.pause(); return; } media.pause(); });
     ms.setActionHandler('nexttrack', () => next(false));
     ms.setActionHandler('previoustrack', prev);
     try { ms.setActionHandler('seekbackward', () => skip(-10)); ms.setActionHandler('seekforward', () => skip(10)); } catch(e){}
-    try { ms.setActionHandler('seekto', d => { media.currentTime = d.seekTime; }); } catch(e){}
+    try { ms.setActionHandler('seekto', d => { if (bgv.on){ bgv.el.currentTime = d.seekTime; return; } media.currentTime = d.seekTime; }); } catch(e){}
   }
 } catch(e){}
 
@@ -2771,16 +2781,114 @@ let keepTimer = null;
 function nativeKeepAlive(){
   if (!NATIVE) return;
   clearTimeout(keepTimer);
-  const playing = !!current && !media.paused;
+  const playing = !!current && (!media.paused || bgPlaying());
   if (playing || hear.on){
     const title = playing ? current.title : 'Hearing boost is on';
     const text = hear.on ? (playing ? 'Playing with Hearing boost on' : 'Listening through your earbuds') : (current.artist || (current.kind === 'video' ? 'Video' : 'Playing'));
     NATIVE.keepAlive({ on: true, title, text, mic: hear.on }).catch(() => {});
   } else {
     /* short delay so moving to the next track doesn't stop background playback */
-    keepTimer = setTimeout(() => { if ((!current || media.paused) && !hear.on) NATIVE.keepAlive({ on: false }).catch(() => {}); }, 4000);
+    keepTimer = setTimeout(() => { if ((!current || (media.paused && !bgPlaying())) && !hear.on) NATIVE.keepAlive({ on: false }).catch(() => {}); }, 4000);
   }
 }
+
+/* ---------- sound check: keep the sound engine awake, and say when a video's sound can't be played ---------- */
+media.addEventListener('play', () => { if (actx && actx.state !== 'running') actx.resume().catch(() => {}); });
+document.addEventListener('pointerdown', () => { if (actx && actx.state !== 'running') actx.resume().catch(() => {}); }, true);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && actx && actx.state !== 'running' && current && !media.paused) actx.resume().catch(() => {}); });
+let soundCheckT = 0;
+media.addEventListener('playing', () => {
+  clearTimeout(soundCheckT);
+  const t = current; if (!t || t.kind !== 'video' || t.soundChecked) return;
+  soundCheckT = setTimeout(() => {
+    if (current !== t || media.paused || document.hidden || bgv.on) return;
+    t.soundChecked = true;
+    if (actx && actx.state !== 'running'){
+      actx.resume().then(() => { if (actx.state !== 'running') toast('Tap the screen to turn the sound on.'); }).catch(() => toast('Tap the screen to turn the sound on.'));
+      return;
+    }
+    if (typeof media.webkitAudioDecodedByteCount === 'number' && media.webkitAudioDecodedByteCount === 0 && media.currentTime > 1.5)
+      toast('No sound found in this video. It may have no sound track, or its sound is in a format (like AC3 or DTS) this device can’t play.', 9000);
+  }, 3000);
+});
+
+/* ---------- phone: a video's sound keeps playing in the background ----------
+   Android pauses videos when the app is hidden, so the sound is handed to an audio-only player
+   and handed back to the video, at the same spot, when you return. */
+const bgv = { el: null, src: null, on: false };
+let bgVideo = ls.get('pp.bgVideo', true);
+function bgEl(){
+  if (bgv.el) return bgv.el;
+  const a = new Audio(); a.preload = 'auto';
+  a.addEventListener('ended', () => {
+    if (!bgv.on) return;
+    bgv.on = false;
+    try { media.currentTime = media.duration || media.currentTime; } catch(e){}
+    media.dispatchEvent(new Event('ended'));
+  });
+  a.addEventListener('play', () => { nativeKeepAlive(); syncBeat(); });
+  a.addEventListener('pause', () => { nativeKeepAlive(); syncBeat(); });
+  a.addEventListener('timeupdate', () => { if (bgv.on && current && stats[current.id]) stats[current.id].pos = a.currentTime; });
+  return bgv.el = a;
+}
+const bgPlaying = () => bgv.on && bgv.el && !bgv.el.paused;
+function bgStart(force){
+  if (!NATIVE || !bgVideo || bgv.on || !isVideoNow() || !document.hidden) return;
+  if (!force && media.paused) return;
+  const a = bgEl(), at = media.currentTime || 0;
+  try { a.preservesPitch = keepPitch; } catch(e){}
+  a.playbackRate = media.playbackRate; a.volume = media.volume; a.muted = media.muted;
+  if (actx && !bgv.src){ try { bgv.src = actx.createMediaElementSource(a); bgv.src.connect(preNode); } catch(e){} }
+  bgv.on = true;
+  const go = () => { try { a.currentTime = at; } catch(e){} a.play().catch(() => { bgv.on = false; }); };
+  if (a.src !== (media.currentSrc || media.src)){ a.src = media.currentSrc || media.src; a.addEventListener('loadedmetadata', go, { once: true }); a.load(); }
+  else go();
+  media.pause();
+}
+function bgStop(resume){
+  if (!bgv.on) return;
+  const a = bgv.el, at = a.currentTime, wasPlaying = !a.paused;
+  bgv.on = false; a.pause();
+  if (resume && isVideoNow()){ try { media.currentTime = at; } catch(e){} if (wasPlaying){ wakeAudio(); media.play().catch(() => {}); } }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) bgStart(false);
+  else bgStop(true);
+});
+/* a video that starts while the app is hidden (next in the queue) goes straight to the audio player */
+media.addEventListener('play', () => { if (document.hidden && isVideoNow()) setTimeout(() => bgStart(true), 60); });
+$('#bgVidRow').hidden = !NATIVE;
+$('#bgVid').checked = bgVideo;
+$('#bgVid').onchange = e => { bgVideo = e.target.checked; ls.set('pp.bgVideo', bgVideo); };
+
+/* ---------- beat light (phone camera flash) ---------- */
+let beatOn = ls.get('pp.beat', false), beatSens = ls.get('pp.beatSens', '1.45'), beatLive = null, beatT = 0;
+function syncBeat(){
+  if (!NATIVE || !NATIVE.beatLight) return;
+  clearTimeout(beatT);
+  beatT = setTimeout(() => {
+    const playing = (!!current && !media.paused) || bgPlaying();
+    const want = beatOn && playing;
+    const key = want ? 'on:' + beatSens : 'off';
+    if (key === beatLive) return;
+    beatLive = key;
+    NATIVE.beatLight({ on: want, sensitivity: +beatSens }).then(r => {
+      if (!want || !r || r.ok) return;
+      beatLive = null; beatOn = false; ls.set('pp.beat', false); paintBeat();
+      toast(r.reason === 'permission' ? 'The beat light needs permission to listen to what’s playing. Allow “Microphone” for Pocket Player in your phone’s settings.'
+        : r.reason === 'noflash' ? 'This phone has no camera light to flash.'
+        : 'The beat light couldn’t start on this phone.');
+    }).catch(() => { beatLive = null; });
+  }, 250);
+}
+function paintBeat(){ $('#beatOn').checked = beatOn; $('#beatOnTxt').textContent = beatOn ? 'On' : 'Off'; $('#beatSens').value = beatSens; }
+$('#beatBox').hidden = !NATIVE;
+paintBeat();
+$('#beatOn').onchange = e => { beatOn = e.target.checked; ls.set('pp.beat', beatOn); paintBeat(); syncBeat(); if (beatOn && (!current || media.paused)) toast('The light will flash when music is playing.'); };
+$('#beatSens').onchange = e => { beatSens = e.target.value; ls.set('pp.beatSens', beatSens); syncBeat(); };
+media.addEventListener('play', syncBeat);
+media.addEventListener('pause', syncBeat);
+syncBeat();
 
 /* ---------- keyboard ---------- */
 document.addEventListener('keydown', e => {
@@ -3746,7 +3854,7 @@ function makePeer(code, outbound, sid){
   };
   p.pc.onconnectionstatechange = () => {
     const s = p.pc.connectionState;
-    if (s === 'failed') dropPeer(code, p.quiet && p.state !== 'open' ? '' : 'Couldn’t link the devices. They connect most reliably on the same Wi-Fi.');
+    if (s === 'failed') dropPeer(code, p.quiet && p.state !== 'open' ? '' : p.state === 'open' ? `Lost the connection to ${p.name}.` : `Found ${p.name}, but couldn’t link to it directly. Put both on the same Wi‑Fi network (not a guest network). Some routers block devices on the same Wi‑Fi from reaching each other.`);
     else if (s === 'disconnected') setTimeout(() => { if (p.pc.connectionState === 'disconnected') dropPeer(code, p.state === 'open' ? `Lost the connection to ${p.name}.` : ''); }, 8000);
   };
   p.pc.ondatachannel = e => setupChannel(p, e.channel);
@@ -3766,7 +3874,10 @@ async function connectTo(raw, quiet){
     await p.pc.setLocalDescription(await p.pc.createOffer());
     sigTo(code, 'OFFER', { sdp: p.pc.localDescription, sid: p.sid, name: myName, kind: APP.kind, type: 'pocket', connectionId: p.sid });
   } catch(e){ dropPeer(code, quiet ? '' : 'Couldn’t start the connection.'); return; }
-  p.timer = setTimeout(() => { if (p.state === 'connecting') dropPeer(code, quiet ? '' : 'That device didn’t answer. Check the code, and that Pocket Player is open on it.'); }, quiet ? 25000 : 60000);
+  p.timer = setTimeout(() => {
+    if (p.state !== 'connecting' || quiet) { if (p.state === 'connecting') dropPeer(code, ''); return; }
+    dropPeer(code, p.answered ? `Found ${p.name}, but couldn’t link to it directly. Put both on the same Wi‑Fi network (not a guest network). Some routers block devices on the same Wi‑Fi from reaching each other.` : `${fmtCode(code)} didn’t answer. Check the code, and that Pocket Player is open on that device with its Devices screen showing.`);
+  }, quiet ? 25000 : 60000);
   if (!quiet) toast(`Connecting to ${fmtCode(code)}…`);
 }
 async function onOffer(code, pl, via){
@@ -3790,7 +3901,7 @@ async function onOffer(code, pl, via){
     sigTo(code, 'ANSWER', { sdp: p.pc.localDescription, sid: p.sid, name: myName, kind: APP.kind, type: 'pocket' });
   } catch(e){ dropPeer(code, 'Couldn’t start the connection.'); return; }
   paired[code] = { name: p.name, kind: p.kind, last: Date.now() }; savePaired();
-  p.timer = setTimeout(() => { if (p.state === 'connecting') dropPeer(code, 'Couldn’t link the devices. They connect most reliably on the same Wi-Fi.'); }, 45000);
+  p.timer = setTimeout(() => { if (p.state === 'connecting') dropPeer(code, `Found ${p.name}, but couldn’t link to it directly. Put both on the same Wi‑Fi network (not a guest network). Some routers block devices on the same Wi‑Fi from reaching each other.`); }, 45000);
 }
 async function onAnswer(code, pl){
   const p = peers.get(code);
@@ -4118,7 +4229,7 @@ function paintDevicesList(){
     const st = p ? p.state : 'off';
     const listening = tg.host === code, hosting = tg.guests.has(code);
     const statusTxt = st === 'open' ? (listening ? 'Connected · you’re listening along' : hosting ? 'Connected · listening along with you' : 'Connected')
-      : st === 'connecting' ? 'Connecting…' : 'Not connected';
+      : st === 'connecting' ? (p.outbound && !p.answered ? 'Waiting for it to answer… open Pocket Player on that device' : 'Found it · linking directly…') : 'Not connected';
     const btns = st === 'open'
       ? `<button class="chip" data-dev="browse">Browse songs</button><button class="chip" data-dev="remote">Control</button>` +
         (listening ? `<button class="chip" data-dev="leave">Stop listening</button>` : hosting ? `<button class="chip" data-dev="tgstop">Stop listening together</button>` : `<button class="chip" data-dev="tg">Listen together</button>`) +
@@ -4329,6 +4440,7 @@ function runCommand(cmd, value){
     ls.set('pp.vol', v); media.muted = false; applyDuck(); paintVol(); flash('Volume ' + Math.round(v * 100) + '%');
   }
   else if (cmd === 'fav' && current && !current.radio && !current.podcast){ toggleFav(current.id); toast(favs.has(current.id) ? 'Added to favourites.' : 'Removed from favourites.'); }
+  else if (cmd === 'seek' && bgv.on && isFinite(bgv.el.duration)) bgv.el.currentTime = clamp(Number(value), 0, 1) * bgv.el.duration;
   else if (cmd === 'seek' && current && isFinite(media.duration) && media.duration) media.currentTime = clamp(Number(value), 0, 1) * media.duration;
 }
 /* online features shared by the Windows and Android apps */

@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('pocketDesktop', {
   toggleMini: () => ipcRenderer.send('toggle-mini'),
   miniExpand: () => ipcRenderer.send('mini-expand'),
   miniClose: () => ipcRenderer.send('mini-close'),
+  miniDrag: (what) => ipcRenderer.send('mini-drag', what),
   // downloads and online
   dlInspect: (url) => ipcRenderer.invoke('dl-inspect', url),
   dlAdd: (d) => ipcRenderer.invoke('dl-add', d),
