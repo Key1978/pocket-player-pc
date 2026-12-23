@@ -3803,15 +3803,29 @@ function ntConnect(){
   ws.onerror = () => {};
 }
 function sigSend(obj){ if (sig.ws && sig.ws.readyState === 1){ try { sig.ws.send(JSON.stringify(obj)); } catch(e){} } }
+/* ntfy refuses messages sent from inside a web page, so the apps send them natively, as a web address */
 function ntPost(code, obj){
-  let body = JSON.stringify(obj);
-  if (body.length > 4000) return; /* ntfy turns bigger messages into attachments */
+  const body = JSON.stringify(obj);
+  if (body.length > 3500) return;
+  const url = NTFY_URL() + '/' + peerIdOf(code) + '/publish?message=' + encodeURIComponent(body);
+  if (DESK && DESK.webGet) { DESK.webGet(url, 'text').catch(() => {}); return; }
+  if (NATIVE && NATIVE.webGet) { NATIVE.webGet({ url }).catch(() => {}); return; }
   fetch(NTFY_URL() + '/' + peerIdOf(code), { method: 'POST', body }).catch(() => {});
+}
+/* The PeerJS service only passes on messages in its own format, so the fields it checks are added:
+   offers need type, connectionId, label and serialization; answers must reuse the offer's connectionId;
+   candidates need a candidate. The app's own fields ride along next to them. */
+function peerjsShape(type, pl){
+  const out = Object.assign({}, pl, { type: 'data', connectionId: pl.sid || 'pocket', browser: 'chrome' });
+  if (type === 'OFFER') Object.assign(out, { label: 'pocket', serialization: 'json', reliable: true });
+  if (type === 'ANSWER' && !out.sdp) out.sdp = { type: 'answer', sdp: 'v=0\r\n' };  /* a refusal carries a placeholder */
+  if (type === 'CANDIDATE' && Array.isArray(pl.candidates) && pl.candidates.length) out.candidate = pl.candidates[0];
+  return out;
 }
 /* Sent through every route that's up; the other device ignores the second copy. */
 function sigTo(code, type, payload){
   const mid = Math.random().toString(36).slice(2, 12);
-  const msg = { type, dst: peerIdOf(code), payload: Object.assign({}, payload, { mid }), mid };
+  const msg = { type, dst: peerIdOf(code), payload: Object.assign(peerjsShape(type, payload), { mid }), mid };
   const p = peers.get(code), via = p && p.via;
   if (sig.open && via !== 'ntfy') sigSend(msg);
   if (nt.open && via !== 'peerjs') ntPost(code, Object.assign({ src: peerIdOf(myCode) }, msg));
@@ -3872,7 +3886,7 @@ async function connectTo(raw, quiet){
   setupChannel(p, p.pc.createDataChannel('pocket', { ordered: true }));
   try {
     await p.pc.setLocalDescription(await p.pc.createOffer());
-    sigTo(code, 'OFFER', { sdp: p.pc.localDescription, sid: p.sid, name: myName, kind: APP.kind, type: 'pocket', connectionId: p.sid });
+    sigTo(code, 'OFFER', { sdp: p.pc.localDescription, sid: p.sid, name: myName, kind: APP.kind });
   } catch(e){ dropPeer(code, quiet ? '' : 'Couldn’t start the connection.'); return; }
   p.timer = setTimeout(() => {
     if (p.state !== 'connecting' || quiet) { if (p.state === 'connecting') dropPeer(code, ''); return; }
@@ -3898,7 +3912,7 @@ async function onOffer(code, pl, via){
     for (const c of pendingCands.get(code + pl.sid) || []) await p.pc.addIceCandidate(c).catch(() => {});
     pendingCands.delete(code + pl.sid);
     await p.pc.setLocalDescription(await p.pc.createAnswer());
-    sigTo(code, 'ANSWER', { sdp: p.pc.localDescription, sid: p.sid, name: myName, kind: APP.kind, type: 'pocket' });
+    sigTo(code, 'ANSWER', { sdp: p.pc.localDescription, sid: p.sid, name: myName, kind: APP.kind });
   } catch(e){ dropPeer(code, 'Couldn’t start the connection.'); return; }
   paired[code] = { name: p.name, kind: p.kind, last: Date.now() }; savePaired();
   p.timer = setTimeout(() => { if (p.state === 'connecting') dropPeer(code, `Found ${p.name}, but couldn’t link to it directly. Put both on the same Wi‑Fi network (not a guest network). Some routers block devices on the same Wi‑Fi from reaching each other.`); }, 45000);
